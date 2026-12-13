@@ -66,6 +66,16 @@ def generate_web_sample_log(path: Path):
     print(f"[+] Fichier de démonstration Web généré : {path}")
 
 
+def _matches_filters(finding: dict, args) -> bool:
+    if args.ip and finding.get("src_ip") != args.ip:
+        return False
+    if args.min_score is not None and finding.get("score", 0) < args.min_score:
+        return False
+    if args.severity and str(finding.get("severity", "")).upper() != args.severity.upper():
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="tidemark",
@@ -85,6 +95,14 @@ def main():
     p_analyze.add_argument("--db", type=Path, default=DEFAULT_DB, help="Base SQLite d'état persistant")
     p_analyze.add_argument("--rules", type=Path, default=Path("rules/default_rules.yaml"), help="Fichier YAML de règles")
     p_analyze.add_argument("--year", type=int, default=2026, help="Année de référence pour logs syslog SSH")
+    p_analyze.add_argument("--min-score", type=int, default=None, help="Score minimal requis pour afficher une alerte")
+    p_analyze.add_argument(
+        "--severity",
+        choices=["MEDIUM", "HIGH", "CRITICAL", "medium", "high", "critical"],
+        default=None,
+        help="Filtrer par niveau de sévérité",
+    )
+    p_analyze.add_argument("--ip", type=str, default=None, help="Filtrer sur une adresse IP source exacte")
     p_analyze.add_argument(
         "--report",
         choices=["text", "markdown", "json"],
@@ -121,8 +139,10 @@ def main():
 
         findings = []
         for ip, ip_events in db.get_events_by_ip().items():
+            if args.ip and ip != args.ip:
+                continue
             res = analyze_ip_behavior(ip, ip_events, config=rules)
-            if res:
+            if res and _matches_filters(res, args):
                 findings.append(res)
 
         findings.sort(key=lambda x: x["score"], reverse=True)
@@ -138,7 +158,7 @@ def main():
                 new_events=new_count,
             )
         else:
-            lines = [f"\n=== TideMark v0.1 ({args.format}) | {new_count} nouveaux événements ingérés ===\n"]
+            lines = [f"\n=== TideMark v0.2 ({args.format}) | {new_count} nouveaux événements ingérés ===\n"]
             if not findings:
                 lines.append("Aucune activité Low & Slow suspecte détectée.")
             else:
