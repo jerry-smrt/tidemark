@@ -275,3 +275,81 @@ def test_score_breakdown_consistency():
             log_file.unlink()
         if db_file.exists():
             db_file.unlink()
+
+
+def test_cli_analyze_filters(tmp_path: Path, capsys):
+    import sys
+    from tidemark import cli
+
+    log_file = tmp_path / "web_filters.log"
+    db_file = tmp_path / "web_filters.db"
+    base = datetime(2026, 12, 10, 1, 0, 0, tzinfo=timezone.utc)
+    lines = []
+
+    # IP 203.0.113.88 : recon lente sur 4 chemins -> score 55 (HIGH)
+    for idx, p in enumerate(["/.env", "/.git/config", "/wp-login.php", "/admin"]):
+        ts = (base + timedelta(hours=idx * 5)).strftime("%d/%b/%Y:%H:%M:%S %z")
+        lines.append(
+            f'203.0.113.88 - - [{ts}] "GET {p} HTTP/1.1" 404 200 "-" "curl/8.5.0"'
+        )
+
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Filtre --ip non correspondant -> liste vide
+    sys.argv = [
+        "tidemark",
+        "analyze",
+        str(log_file),
+        "--format",
+        "web",
+        "--db",
+        str(db_file),
+        "--ip",
+        "198.51.100.10",
+        "--json",
+    ]
+    cli.main()
+    out_other_ip = capsys.readouterr().out
+    assert out_other_ip.strip() == "[]"
+
+    # Filtre --min-score trop élevé -> liste vide
+    sys.argv = [
+        "tidemark",
+        "analyze",
+        str(log_file),
+        "--format",
+        "web",
+        "--db",
+        str(db_file),
+        "--min-score",
+        "90",
+        "--json",
+    ]
+    cli.main()
+    out_high_score = capsys.readouterr().out
+    assert out_high_score.strip() == "[]"
+
+    # Filtres --ip + --severity HIGH + --min-score 50 -> retourne 203.0.113.88
+    sys.argv = [
+        "tidemark",
+        "analyze",
+        str(log_file),
+        "--format",
+        "web",
+        "--db",
+        str(db_file),
+        "--ip",
+        "203.0.113.88",
+        "--severity",
+        "HIGH",
+        "--min-score",
+        "50",
+        "--json",
+    ]
+    cli.main()
+    out_match = capsys.readouterr().out
+    import json
+
+    parsed = json.loads(out_match)
+    assert len(parsed) == 1
+    assert parsed[0]["src_ip"] == "203.0.113.88"
