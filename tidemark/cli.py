@@ -121,7 +121,7 @@ def main():
 
         findings = []
         for ip, ip_events in db.get_events_by_ip().items():
-            res = analyze_ip_behavior(ip, ip_events, rules=rules)
+            res = analyze_ip_behavior(ip, ip_events, config=rules)
             if res:
                 findings.append(res)
 

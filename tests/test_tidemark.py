@@ -102,3 +102,36 @@ def test_markdown_report_generation():
     assert "# TideMark — Rapport d'incident Low & Slow" in md
     assert "| `185.220.101.44` | **CRITICAL** | 100/100 |" in md
     assert "Persistance lente" in md
+
+
+def test_cli_analyze_markdown_end_to_end(tmp_path, monkeypatch, capsys):
+    import sys
+    from tidemark.cli import generate_sample_log, main
+
+    log_file = tmp_path / "ssh.log"
+    db_file = tmp_path / "state.db"
+    out_md = tmp_path / "incident.md"
+    generate_sample_log(log_file)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "tidemark",
+            "analyze",
+            str(log_file),
+            "--db",
+            str(db_file),
+            "--report",
+            "markdown",
+            "--output",
+            str(out_md),
+        ],
+    )
+    main()
+    captured = capsys.readouterr()
+    assert out_md.exists()
+    content = out_md.read_text(encoding="utf-8")
+    assert "# TideMark — Rapport d'incident Low & Slow" in content
+    assert "185.220.101.44" in content
+    assert "Rapport enregistré dans" in captured.out
