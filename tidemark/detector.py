@@ -1,6 +1,32 @@
+import ipaddress
 import statistics
 
 from tidemark.rules_loader import DEFAULT_CONFIG
+
+STATIC_ASSET_EXTENSIONS = (
+    ".css",
+    ".js",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".ico",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".map",
+)
+
+
+def _get_field(event, key: str, default=None):
+    if isinstance(event, dict):
+        return event.get(key, default)
+    try:
+        val = event[key]
+        return default if val is None else val
+    except (KeyError, IndexError, TypeError):
+        return default
 
 
 def _is_sensitive_path(path: str | None, sensitive_paths: list[str]) -> bool:
@@ -13,6 +39,48 @@ def _is_sensitive_path(path: str | None, sensitive_paths: list[str]) -> bool:
     )
 
 
+def _is_static_asset(event) -> bool:
+    path = _get_field(event, "path")
+    status = _get_field(event, "status_code")
+    if not path or status not in (200, 304):
+        return False
+    return path.lower().endswith(STATIC_ASSET_EXTENSIONS)
+
+
+def _is_allowlisted_path(path: str | None, allowed_paths: list[str]) -> bool:
+    if not path or not allowed_paths:
+        return False
+    lowered = path.lower()
+    return any(lowered.startswith(p.lower()) for p in allowed_paths)
+
+
+def _is_allowlisted_ua(ua: str | None, allowed_uas: list[str]) -> bool:
+    if not ua or not allowed_uas:
+        return False
+    lowered = ua.lower()
+    return any(pattern.lower() in lowered for pattern in allowed_uas)
+
+
+def _ip_matches_allowlist(ip: str, allowed_ips: list[str]) -> bool:
+    if not allowed_ips:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip in allowed_ips
+
+    for entry in allowed_ips:
+        if entry == ip:
+            return True
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+            if ip_obj.version == network.version and ip_obj in network:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def analyze_ip_behavior(
     ip: str, events: list, config: dict | None = None
 ) -> dict | None:
@@ -21,19 +89,46 @@ def analyze_ip_behavior(
     if len(events) < min_events:
         return None
 
+    allow_cfg = cfg.get("allowlist", DEFAULT_CONFIG["allowlist"])
+    allowed_ips = allow_cfg.get("ips", [])
+    ip_mode = allow_cfg.get("ip_mode", "suppress")
+    dampen_factor = float(allow_cfg.get("dampen_factor", 0.25))
+    allowed_paths = allow_cfg.get("paths", [])
+    allowed_uas = allow_cfg.get("user_agents", [])
+
+    ip_is_allowed = _ip_matches_allowlist(ip, allowed_ips)
+    if ip_is_allowed and ip_mode == "suppress":
+        return None
+
+    filtered_events = [
+        e
+        for e in events
+        if not _is_allowlisted_path(_get_field(e, "path"), allowed_paths)
+        and not _is_allowlisted_ua(_get_field(e, "user_agent"), allowed_uas)
+    ]
+    if len(filtered_events) < min_events:
+        return None
+
     sensitive_paths = cfg.get("sensitive_paths", DEFAULT_CONFIG["sensitive_paths"])
     rules_cfg = cfg.get("rules", DEFAULT_CONFIG["rules"])
     sev_cfg = cfg.get("severity_thresholds", DEFAULT_CONFIG["severity_thresholds"])
 
-    epochs = [e["epoch"] for e in events]
-    failed = [e for e in events if e["action"] == "ssh_failed"]
-    accepted = [e for e in events if e["action"] == "ssh_accepted"]
-    unique_users = {e["username"] for e in events if e["username"]}
+    epochs = [_get_field(e, "epoch") for e in filtered_events]
+    failed = [e for e in filtered_events if _get_field(e, "action") == "ssh_failed"]
+    accepted = [e for e in filtered_events if _get_field(e, "action") == "ssh_accepted"]
+    unique_users = {
+        _get_field(e, "username") for e in filtered_events if _get_field(e, "username")
+    }
 
     sensitive_events = [
-        e for e in events if _is_sensitive_path(e["path"], sensitive_paths)
+        e
+        for e in filtered_events
+        if not _is_static_asset(e)
+        and _is_sensitive_path(_get_field(e, "path"), sensitive_paths)
     ]
-    unique_sensitive_paths = sorted({e["path"] for e in sensitive_events if e["path"]})
+    unique_sensitive_paths = sorted(
+        {_get_field(e, "path") for e in sensitive_events if _get_field(e, "path")}
+    )
 
     span_seconds = epochs[-1] - epochs[0]
     span_hours = span_seconds / 3600.0
@@ -59,13 +154,26 @@ def analyze_ip_behavior(
             statuses = set(r_recon.get("probing_statuses", [401, 403, 404]))
             probing_min = r_recon.get("probing_min_count", 3)
             probing_events = [
-                e for e in sensitive_events if e["status_code"] in statuses
+                e for e in sensitive_events if _get_field(e, "status_code") in statuses
             ]
             if len(probing_events) >= probing_min:
                 score += int(r_recon.get("probing_score", 15))
                 reasons.append(
                     f"Sondage d'existence : {len(probing_events)} requêtes sensibles "
                     f"avec réponses {'/'.join(str(s) for s in sorted(statuses))}"
+                )
+
+            unique_uas = {
+                _get_field(e, "user_agent")
+                for e in sensitive_events
+                if _get_field(e, "user_agent")
+            }
+            ua_min = int(r_recon.get("ua_rotation_min_count", 2))
+            if len(unique_uas) >= ua_min:
+                score += int(r_recon.get("ua_rotation_score", 15))
+                reasons.append(
+                    f"Rotation de User-Agent sur reconnaissance : {len(unique_uas)} "
+                    f"User-Agents distincts observés"
                 )
 
     # Règle 2 : Persistance lente SSH
@@ -107,8 +215,8 @@ def analyze_ip_behavior(
     # Règle 4 : Connexion SSH réussie après tentatives échouées
     r_breach = rules_cfg.get("ssh_success_after_failures", {})
     if r_breach.get("enabled", True) and failed and accepted:
-        first_fail = min(e["epoch"] for e in failed)
-        last_success = max(e["epoch"] for e in accepted)
+        first_fail = min(_get_field(e, "epoch") for e in failed)
+        last_success = max(_get_field(e, "epoch") for e in accepted)
         if last_success > first_fail:
             has_suspicious_context = True
             score += int(r_breach.get("score", 35))
@@ -138,6 +246,13 @@ def analyze_ip_behavior(
     if (r_beacon.get("requires_suspicious_context", True) and not has_suspicious_context) or score == 0:
         return None
 
+    if ip_is_allowed and ip_mode == "dampen":
+        score = round(score * dampen_factor)
+        reasons.append(f"Score atténué (allowlist IP, facteur {dampen_factor})")
+
+    if score <= 0:
+        return None
+
     score = min(score, 100)
     crit_thresh = int(sev_cfg.get("critical", 75))
     high_thresh = int(sev_cfg.get("high", 50))
@@ -153,12 +268,12 @@ def analyze_ip_behavior(
         "src_ip": ip,
         "score": score,
         "severity": severity,
-        "total_events": len(events),
+        "total_events": len(filtered_events),
         "failed_count": len(failed),
         "accepted_count": len(accepted),
         "sensitive_paths_count": len(unique_sensitive_paths),
         "span_hours": round(span_hours, 2),
-        "first_seen": events[0]["timestamp"],
-        "last_seen": events[-1]["timestamp"],
+        "first_seen": _get_field(filtered_events[0], "timestamp"),
+        "last_seen": _get_field(filtered_events[-1], "timestamp"),
         "reasons": reasons,
     }

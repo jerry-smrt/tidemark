@@ -5,6 +5,13 @@ DEFAULT_RULES_PATH = Path("rules/default_rules.yaml")
 DEFAULT_CONFIG: dict = {
     "version": 1,
     "min_events_per_ip": 3,
+    "allowlist": {
+        "ips": ["127.0.0.1", "::1"],
+        "ip_mode": "suppress",
+        "dampen_factor": 0.25,
+        "paths": ["/healthz", "/favicon.ico"],
+        "user_agents": [],
+    },
     "sensitive_paths": [
         "/.env",
         "/.git",
@@ -31,6 +38,8 @@ DEFAULT_CONFIG: dict = {
             "probing_statuses": [401, 403, 404],
             "probing_min_count": 3,
             "probing_score": 15,
+            "ua_rotation_min_count": 2,
+            "ua_rotation_score": 15,
         },
         "ssh_slow_persistence": {
             "enabled": True,
