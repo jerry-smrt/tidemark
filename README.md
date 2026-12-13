@@ -2,34 +2,65 @@
 
 [![CI](https://github.com/jerry-smrt/tidemark/actions/workflows/ci.yml/badge.svg)](https://github.com/jerry-smrt/tidemark/actions/workflows/ci.yml)
 
-**TideMark** is an open-source **Low & Slow** attack detector written in Python. Instead of focusing only on high-volume bursts over short windows, TideMark keeps persistent state in SQLite to surface slow, stealthy patterns spread across hours or days.
+**TideMark** est un détecteur open source d'attaques **Low & Slow** conçu pour les analystes SOC. Contrairement aux règles SIEM classiques basées sur des fenêtres courtes (ex. 5 échecs en 60 secondes), TideMark conserve une mémoire persistante sur plusieurs jours ou semaines afin d'identifier les campagnes lentes, discrètes et cadencées.
 
-## Why Low & Slow?
+## Fonctionnalités clés
 
-Classic rate limiters and burst rules catch rapid brute-force attempts or aggressive directory scanners, while missing attackers who pace their actions over long periods:
+- **Mémoire persistante SQLite** : corrélation multi-jours des événements par adresse IP source avec déduplication automatique lors de ré-ingestions.
+- **Détection comportementale SSH (`auth`)** : persistance lente, *password spraying* lent et compromission suspecte après échecs.
+- **Détection de reconnaissance lente Web (`web`)** : sondage espacé de chemins sensibles (`/.env`, `/.git/config`, `/wp-admin`, `/actuator/env`, etc.) sur logs Nginx/Apache.
+- **Analyse de régularité (Beaconing)** : mesure de la dispersion médiane (MAD) pour isoler les automates cadencés sans faux positifs sur le trafic normal.
+- **Règles externes YAML** : seuils, chemins sensibles et pondérations configurables dans `rules/default_rules.yaml` (avec repli automatique sur la configuration intégrée).
+- **Rapports SOC prêts à partager** : export texte, JSON (`--report json` / `--json`) ou rapport d'incident Markdown horodaté (`--report markdown` + `--output`).
 
-* **Slow SSH persistence**: repeated authentication failures spaced far apart over many hours or days.
-* **Slow password spraying**: probing multiple user accounts gradually to stay below per-account or per-minute thresholds.
-* **Breach after slow probing**: failed attempts followed later by a successful authentication from the same source.
-* **Web slow recon**: gradual probing of sensitive paths (`/.env`, `/.git`, `/wp-login.php`, `/phpmyadmin`, `/actuator`) over several hours, paired with correlated regular cadence (`beaconing`) without false positives on benign traffic.
+## Installation
 
-## Project Structure
+    git clone https://github.com/jerry-smrt/tidemark.git
+    cd tidemark
+    pip install -e ".[dev]"
 
-```text
-tidemark/
-├── pyproject.toml
-├── README.md
-├── rules/
-│   └── default_rules.yaml
-├── samples/
-├── tests/
-│   └── test_tidemark.py
-└── tidemark/
-    ├── __init__.py
-    ├── cli.py
-    ├── detector.py
-    ├── parser.py
-    ├── rules_loader.py
-    ├── storage.py
-    └── web_parser.py
+## Utilisation rapide
 
+### 1. Générer et analyser des logs de démonstration
+
+    tidemark init-sample
+    tidemark analyze samples/ssh_low_slow.log
+
+    tidemark init-web-sample
+    tidemark analyze samples/web_slow_recon.log --format web
+
+### 2. Exporter un rapport d'incident SOC en Markdown
+
+    tidemark analyze samples/ssh_low_slow.log --report markdown
+    tidemark analyze samples/ssh_low_slow.log --report markdown --output reports/incident_ssh.md
+
+#### Exemple de sortie (--report markdown)
+
+    # TideMark — Rapport d'incident Low & Slow
+
+    - **Généré le :** `2026-12-13 21:38:50 UTC`
+    - **Source analysée :** `samples/ssh_low_slow.log` (`auth`)
+    - **Nouveaux événements ingérés :** `16`
+    - **IP suspectes détectées :** `1`
+
+    | IP Source | Sévérité | Score | Fenêtre (h) | Événements | Première activité (UTC) | Dernière activité (UTC) |
+    | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
+    | `185.220.101.44` | **CRITICAL** | 100/100 | 37.0h | 13 | `2026-12-10T02:00:00+00:00` | `2026-12-11T15:00:00+00:00` |
+
+### 3. Options de la commande tidemark analyze
+
+- `--format {auth,web}` (défaut : `auth`) : format des logs en entrée.
+- `--db <chemin>` (défaut : `tidemark_state.db`) : chemin de la base SQLite persistante.
+- `--rules <chemin>` (défaut : `rules/default_rules.yaml`) : fichier YAML de règles personnalisées.
+- `--year <année>` (défaut : `2026`) : année de référence pour les timestamps syslog SSH.
+- `--report {text,markdown,json}` (défaut : `text`) : format de sortie du rapport.
+- `--output <chemin>` : écrit le rapport généré dans le fichier spécifié.
+- `--json` : raccourci équivalent à `--report json`.
+
+## Tests
+
+    pytest
+
+## Licence
+
+Distribué sous licence **MIT**. Voir le fichier `LICENSE` pour plus d'informations.
