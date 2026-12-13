@@ -1,5 +1,7 @@
 # TideMark
 
+[![CI](https://github.com/jerry-smrt/tidemark/actions/workflows/ci.yml/badge.svg)](https://github.com/jerry-smrt/tidemark/actions/workflows/ci.yml)
+
 **TideMark** is an open-source **Low & Slow** attack detector written in Python. Instead of focusing only on high-volume bursts over short windows, TideMark keeps persistent state in SQLite to surface slow, stealthy patterns spread across hours or days.
 
 ## Why Low & Slow?
