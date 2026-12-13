@@ -81,3 +81,24 @@ def test_rules_loader_fallback_and_override(tmp_path: Path):
     loaded = load_rules(custom_yaml)
     assert loaded["min_events_per_ip"] == 2
     assert loaded["severity_thresholds"]["high"] == 40
+
+
+def test_markdown_report_generation():
+    from tidemark.reporter import render_markdown_report
+
+    sample_findings = [
+        {
+            "src_ip": "185.220.101.44",
+            "score": 100,
+            "severity": "CRITICAL",
+            "total_events": 13,
+            "span_hours": 37.0,
+            "first_seen": "2026-12-10T02:00:00+00:00",
+            "last_seen": "2026-12-11T15:00:00+00:00",
+            "reasons": ["Persistance lente : 12 échecs étalés sur 37.0h"],
+        }
+    ]
+    md = render_markdown_report(sample_findings, "samples/ssh.log", "auth", 13)
+    assert "# TideMark — Rapport d'incident Low & Slow" in md
+    assert "| `185.220.101.44` | **CRITICAL** | 100/100 |" in md
+    assert "Persistance lente" in md
