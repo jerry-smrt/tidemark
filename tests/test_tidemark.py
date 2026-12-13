@@ -1,0 +1,83 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from tidemark.detector import analyze_ip_behavior
+from tidemark.parser import parse_auth_log
+from tidemark.rules_loader import DEFAULT_CONFIG, load_rules
+from tidemark.storage import StateDB
+from tidemark.web_parser import parse_web_log
+
+
+def test_ssh_low_and_slow_detection(tmp_path: Path):
+    base = datetime(2026, 12, 10, 2, 0, 0, tzinfo=timezone.utc)
+    lines = []
+    users = ["admin", "ubuntu", "oracle", "postgres", "test", "git"]
+    for i in range(10):
+        ts = (base + timedelta(hours=i * 3)).strftime("%b %d %H:%M:%S")
+        lines.append(
+            f"{ts} srv01 sshd[{3000+i}]: Failed password for invalid user {users[i % len(users)]} from 192.0.2.50 port 50000 ssh2"
+        )
+    ts_ok = (base + timedelta(hours=31)).strftime("%b %d %H:%M:%S")
+    lines.append(f"{ts_ok} srv01 sshd[3099]: Accepted password for git from 192.0.2.50 port 50099 ssh2")
+
+    log_file = tmp_path / "auth.log"
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    db = StateDB(tmp_path / "state.db")
+    events = parse_auth_log(log_file, year=2026)
+    assert db.insert_events(events) == 11
+    # Vérifie l'idempotence / déduplication
+    assert db.insert_events(events) == 0
+
+    grouped = db.get_events_by_ip()
+    assert "192.0.2.50" in grouped
+
+    finding = analyze_ip_behavior("192.0.2.50", grouped["192.0.2.50"], config=DEFAULT_CONFIG)
+    assert finding is not None
+    assert finding["severity"] == "CRITICAL"
+    assert finding["score"] == 100
+
+
+def test_web_slow_recon_and_no_benign_beacon_false_positive(tmp_path: Path):
+    base = datetime(2026, 12, 10, 1, 0, 0, tzinfo=timezone.utc)
+    lines = []
+
+    # Trafic normal régulier sur une page publique -> ne doit pas déclencher d'alerte
+    for i in range(5):
+        ts = (base + timedelta(hours=i * 2)).strftime("%d/%b/%Y:%H:%M:%S %z")
+        lines.append(f'198.51.100.20 - - [{ts}] "GET /index.html HTTP/1.1" 200 512 "-" "Mozilla/5.0"')
+
+    # Slow recon sur 5 chemins sensibles en 16h
+    paths = ["/.env", "/.git/config", "/wp-login.php", "/phpmyadmin/", "/actuator/env"]
+    for idx, p in enumerate(paths):
+        ts = (base + timedelta(hours=idx * 4)).strftime("%d/%b/%Y:%H:%M:%S %z")
+        lines.append(f'203.0.113.88 - - [{ts}] "GET {p} HTTP/1.1" 404 196 "-" "curl/8.5.0"')
+
+    log_file = tmp_path / "access.log"
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    db = StateDB(tmp_path / "web.db")
+    inserted = db.insert_events(parse_web_log(log_file))
+    assert inserted == 10
+
+    grouped = db.get_events_by_ip()
+    assert analyze_ip_behavior("198.51.100.20", grouped["198.51.100.20"], config=DEFAULT_CONFIG) is None
+
+    web_finding = analyze_ip_behavior("203.0.113.88", grouped["203.0.113.88"], config=DEFAULT_CONFIG)
+    assert web_finding is not None
+    assert web_finding["sensitive_paths_count"] == 5
+    assert web_finding["severity"] == "CRITICAL"
+
+
+def test_rules_loader_fallback_and_override(tmp_path: Path):
+    missing_cfg = load_rules(tmp_path / "nonexistent.yaml")
+    assert missing_cfg["min_events_per_ip"] == DEFAULT_CONFIG["min_events_per_ip"]
+
+    custom_yaml = tmp_path / "custom.yaml"
+    custom_yaml.write_text(
+        "min_events_per_ip: 2\nseverity_thresholds:\n  critical: 90\n  high: 40\n",
+        encoding="utf-8",
+    )
+    loaded = load_rules(custom_yaml)
+    assert loaded["min_events_per_ip"] == 2
+    assert loaded["severity_thresholds"]["high"] == 40

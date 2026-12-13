@@ -1,0 +1,60 @@
+version: 1
+
+min_events_per_ip: 3
+
+sensitive_paths:
+  - "/.env"
+  - "/.git"
+  - "/.htpasswd"
+  - "/.htaccess"
+  - "/wp-login.php"
+  - "/wp-config.php"
+  - "/xmlrpc.php"
+  - "/phpmyadmin"
+  - "/pma"
+  - "/admin"
+  - "/actuator"
+  - "/server-status"
+  - "/config"
+  - "/backup"
+  - "/api/v1/debug"
+
+rules:
+  slow_recon:
+    enabled: true
+    min_unique_paths: 3
+    min_span_hours: 4.0
+    score: 40
+    probing_statuses: [401, 403, 404]
+    probing_min_count: 3
+    probing_score: 15
+
+  ssh_slow_persistence:
+    enabled: true
+    min_failed: 5
+    min_span_hours: 6.0
+    min_avg_interval_min: 15.0
+    score: 35
+
+  slow_password_spraying:
+    enabled: true
+    min_unique_users: 4
+    min_failed: 5
+    min_span_hours: 4.0
+    score: 20
+
+  ssh_success_after_failures:
+    enabled: true
+    score: 35
+
+  regular_cadence_beaconing:
+    enabled: true
+    requires_suspicious_context: true
+    min_intervals: 4
+    min_median_interval_sec: 300
+    max_mad_ratio: 0.25
+    score: 30
+
+severity_thresholds:
+  critical: 75
+  high: 50
