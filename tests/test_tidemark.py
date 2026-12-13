@@ -239,3 +239,39 @@ def test_web_ua_rotation_and_static_assets_ignored(tmp_path: Path):
     # 40 (slow_recon) + 15 (probing) + 15 (ua_rotation) = 70
     assert res["score"] == 70
     assert any("user-agent" in r.lower() for r in res["reasons"])
+
+
+def test_score_breakdown_consistency():
+    from datetime import datetime, timedelta, timezone
+    from tidemark.storage import StateDB
+    from tidemark.web_parser import parse_web_log
+
+    base = datetime(2026, 12, 10, 1, 0, 0, tzinfo=timezone.utc)
+    recon_items = [
+        ("/.env", "curl/8.5.0"),
+        ("/.git/config", "python-requests/2.32.0"),
+        ("/wp-login.php", "Mozilla/5.0"),
+        ("/admin", "sqlmap/1.8"),
+    ]
+    lines = [
+        f'203.0.113.101 - - [{(base + timedelta(hours=idx * 5)).strftime("%d/%b/%Y:%H:%M:%S %z")}] "GET {path} HTTP/1.1" 404 200 "-" "{ua}"'
+        for idx, (path, ua) in enumerate(recon_items)
+    ]
+
+    log_file = Path("/tmp/test_breakdown.log")
+    db_file = Path("/tmp/test_breakdown.db")
+    try:
+        log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        db = StateDB(db_file)
+        db.insert_events(parse_web_log(log_file))
+        grouped = db.get_events_by_ip()
+        res = analyze_ip_behavior("203.0.113.101", grouped["203.0.113.101"], config=DEFAULT_CONFIG)
+        assert res is not None
+        assert "score_breakdown" in res
+        assert len(res["score_breakdown"]) >= 2
+        assert sum(item["points"] for item in res["score_breakdown"]) == res["score"]
+    finally:
+        if log_file.exists():
+            log_file.unlink()
+        if db_file.exists():
+            db_file.unlink()
