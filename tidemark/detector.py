@@ -137,7 +137,21 @@ def analyze_ip_behavior(
 
     score = 0
     reasons = []
+    score_breakdown = []
     has_suspicious_context = False
+
+    def _add_signal(rule_name: str, points: int, reason_text: str):
+        nonlocal score
+        pts = int(points)
+        score += pts
+        reasons.append(reason_text)
+        score_breakdown.append(
+            {
+                "rule": rule_name,
+                "label": reason_text,
+                "points": pts,
+            }
+        )
 
     # Règle 1 : Slow Recon sur chemins sensibles
     r_recon = rules_cfg.get("slow_recon", {})
@@ -146,10 +160,11 @@ def analyze_ip_behavior(
         min_hours = r_recon.get("min_span_hours", 4.0)
         if len(unique_sensitive_paths) >= min_paths and span_hours >= min_hours:
             has_suspicious_context = True
-            score += int(r_recon.get("score", 40))
-            reasons.append(
+            _add_signal(
+                "slow_recon",
+                r_recon.get("score", 40),
                 f"Slow recon web : {len(unique_sensitive_paths)} chemins sensibles sondés "
-                f"sur {span_hours:.1f}h ({', '.join(unique_sensitive_paths[:5])})"
+                f"sur {span_hours:.1f}h ({', '.join(unique_sensitive_paths[:5])})",
             )
             statuses = set(r_recon.get("probing_statuses", [401, 403, 404]))
             probing_min = r_recon.get("probing_min_count", 3)
@@ -157,10 +172,11 @@ def analyze_ip_behavior(
                 e for e in sensitive_events if _get_field(e, "status_code") in statuses
             ]
             if len(probing_events) >= probing_min:
-                score += int(r_recon.get("probing_score", 15))
-                reasons.append(
+                _add_signal(
+                    "slow_recon_probing",
+                    r_recon.get("probing_score", 15),
                     f"Sondage d'existence : {len(probing_events)} requêtes sensibles "
-                    f"avec réponses {'/'.join(str(s) for s in sorted(statuses))}"
+                    f"avec réponses {'/'.join(str(s) for s in sorted(statuses))}",
                 )
 
             unique_uas = {
@@ -170,10 +186,11 @@ def analyze_ip_behavior(
             }
             ua_min = int(r_recon.get("ua_rotation_min_count", 2))
             if len(unique_uas) >= ua_min:
-                score += int(r_recon.get("ua_rotation_score", 15))
-                reasons.append(
+                _add_signal(
+                    "slow_recon_ua_rotation",
+                    r_recon.get("ua_rotation_score", 15),
                     f"Rotation de User-Agent sur reconnaissance : {len(unique_uas)} "
-                    f"User-Agents distincts observés"
+                    f"User-Agents distincts observés",
                 )
 
     # Règle 2 : Persistance lente SSH
@@ -188,10 +205,11 @@ def analyze_ip_behavior(
             and avg_interval_min >= min_avg_min
         ):
             has_suspicious_context = True
-            score += int(r_persist.get("score", 35))
-            reasons.append(
+            _add_signal(
+                "ssh_slow_persistence",
+                r_persist.get("score", 35),
                 f"Persistance lente : {len(failed)} échecs étalés sur {span_hours:.1f}h "
-                f"(intervalle moyen : {avg_interval_min:.0f} min)"
+                f"(intervalle moyen : {avg_interval_min:.0f} min)",
             )
 
     # Règle 3 : Password spraying lent
@@ -206,10 +224,11 @@ def analyze_ip_behavior(
             and span_hours >= min_hours
         ):
             has_suspicious_context = True
-            score += int(r_spray.get("score", 20))
-            reasons.append(
+            _add_signal(
+                "slow_password_spraying",
+                r_spray.get("score", 20),
                 f"Password spraying lent : {len(unique_users)} utilisateurs ciblés "
-                f"({', '.join(sorted(list(unique_users))[:5])})"
+                f"({', '.join(sorted(list(unique_users))[:5])})",
             )
 
     # Règle 4 : Connexion SSH réussie après tentatives échouées
@@ -219,9 +238,10 @@ def analyze_ip_behavior(
         last_success = max(_get_field(e, "epoch") for e in accepted)
         if last_success > first_fail:
             has_suspicious_context = True
-            score += int(r_breach.get("score", 35))
-            reasons.append(
-                "Alerte critique : connexion SSH réussie après des tentatives échouées"
+            _add_signal(
+                "ssh_success_after_failures",
+                r_breach.get("score", 35),
+                "Alerte critique : connexion SSH réussie après des tentatives échouées",
             )
 
     # Règle 5 : Cadence régulière (Beaconing)
@@ -237,23 +257,44 @@ def analyze_ip_behavior(
             med_int = statistics.median(intervals)
             mad_int = statistics.median([abs(x - med_int) for x in intervals])
             if med_int >= min_med_sec and (mad_int / med_int) <= max_mad_ratio:
-                score += int(r_beacon.get("score", 30))
-                reasons.append(
+                _add_signal(
+                    "regular_cadence_beaconing",
+                    r_beacon.get("score", 30),
                     f"Cadence régulière (beaconing) : intervalle médian ~{med_int/60:.0f} min "
-                    f"(dispersion médiane {(mad_int/med_int)*100:.0f}%)"
+                    f"(dispersion médiane {(mad_int/med_int)*100:.0f}%)",
                 )
 
     if (r_beacon.get("requires_suspicious_context", True) and not has_suspicious_context) or score == 0:
         return None
 
     if ip_is_allowed and ip_mode == "dampen":
-        score = round(score * dampen_factor)
-        reasons.append(f"Score atténué (allowlist IP, facteur {dampen_factor})")
+        dampened_score = round(score * dampen_factor)
+        delta = dampened_score - score
+        score = dampened_score
+        reason_msg = f"Score atténué (allowlist IP, facteur {dampen_factor})"
+        reasons.append(reason_msg)
+        score_breakdown.append(
+            {
+                "rule": "allowlist_dampen",
+                "label": reason_msg,
+                "points": delta,
+            }
+        )
 
     if score <= 0:
         return None
 
-    score = min(score, 100)
+    if score > 100:
+        cap_delta = 100 - score
+        score = 100
+        score_breakdown.append(
+            {
+                "rule": "score_cap",
+                "label": "Plafonnement du score maximum à 100",
+                "points": cap_delta,
+            }
+        )
+
     crit_thresh = int(sev_cfg.get("critical", 75))
     high_thresh = int(sev_cfg.get("high", 50))
     severity = (
@@ -276,4 +317,5 @@ def analyze_ip_behavior(
         "first_seen": _get_field(filtered_events[0], "timestamp"),
         "last_seen": _get_field(filtered_events[-1], "timestamp"),
         "reasons": reasons,
+        "score_breakdown": score_breakdown,
     }
