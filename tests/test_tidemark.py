@@ -138,3 +138,104 @@ def test_cli_analyze_markdown_end_to_end(tmp_path, monkeypatch, capsys):
     assert "# TideMark — Rapport d'incident Low & Slow" in content
     assert "185.220.101.44" in content
     assert "Rapport enregistré dans" in captured.out
+
+
+def test_allowlist_suppress_and_dampen():
+    from tidemark.rules_loader import _deep_merge
+
+    base_ts = 1765332000.0  # 2026-12-10T02:00:00+00:00
+    events = [
+        {
+            "timestamp": "2026-12-10T02:00:00+00:00",
+            "epoch": base_ts + i * 14400,  # toutes les 4h -> 16h sur 5 requêtes
+            "src_ip": "198.51.100.42",
+            "username": None,
+            "method": "GET",
+            "path": p,
+            "status_code": 404,
+            "user_agent": "curl/8.5.0",
+            "action": "http_404",
+            "source_file": "access.log",
+        }
+        for i, p in enumerate(
+            ["/.env", "/.git/config", "/wp-login.php", "/phpmyadmin", "/admin"]
+        )
+    ]
+
+    cfg_suppress = _deep_merge(
+        DEFAULT_CONFIG,
+        {
+            "allowlist": {
+                "ips": ["198.51.100.0/24"],
+                "ip_mode": "suppress",
+            }
+        },
+    )
+    assert analyze_ip_behavior("198.51.100.42", events, config=cfg_suppress) is None
+
+    cfg_dampen = _deep_merge(
+        DEFAULT_CONFIG,
+        {
+            "allowlist": {
+                "ips": ["198.51.100.0/24"],
+                "ip_mode": "dampen",
+                "dampen_factor": 0.5,
+            }
+        },
+    )
+    res_dampen = analyze_ip_behavior("198.51.100.42", events, config=cfg_dampen)
+    assert res_dampen is not None
+    # 40 (slow_recon) + 15 (probing) + 30 (beaconing sur intervalle 4h régulier) = 85 -> * 0.5 = 42
+    assert res_dampen["score"] == 42
+    assert any("atténué" in r.lower() for r in res_dampen["reasons"])
+
+
+def test_web_ua_rotation_and_static_assets_ignored(tmp_path: Path):
+    from datetime import datetime, timedelta, timezone
+    from tidemark.storage import StateDB
+    from tidemark.web_parser import parse_web_log
+
+    base = datetime(2026, 12, 10, 1, 0, 0, tzinfo=timezone.utc)
+    lines = []
+
+    # Assets statiques en 200/304 -> ne doivent pas compter comme chemins sensibles
+    assets = ["/app.css", "/main.js", "/logo.png", "/icon.svg", "/font.woff2"]
+    for idx, asset in enumerate(assets):
+        ts = (base + timedelta(hours=idx * 4)).strftime("%d/%b/%Y:%H:%M:%S %z")
+        lines.append(
+            f'198.51.100.77 - - [{ts}] "GET {asset} HTTP/1.1" 200 1024 "-" "Mozilla/5.0"'
+        )
+
+    assert analyze_ip_behavior.__name__ == "analyze_ip_behavior"
+
+    # Reconnaissance lente sur 4 chemins sensibles avec rotation de User-Agent
+    recon_items = [
+        ("/.env", "curl/8.5.0"),
+        ("/.git/config", "python-requests/2.32.0"),
+        ("/wp-login.php", "Mozilla/5.0"),
+        ("/admin", "sqlmap/1.8"),
+    ]
+    recon_lines = []
+    for idx, (path, ua) in enumerate(recon_items):
+        ts = (base + timedelta(hours=idx * 5)).strftime("%d/%b/%Y:%H:%M:%S %z")
+        recon_lines.append(
+            f'203.0.113.99 - - [{ts}] "GET {path} HTTP/1.1" 404 200 "-" "{ua}"'
+        )
+
+    asset_file = tmp_path / "assets.log"
+    asset_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    db_assets = StateDB(tmp_path / "assets.db")
+    db_assets.insert_events(parse_web_log(asset_file))
+    grouped_assets = db_assets.get_events_by_ip()
+    assert analyze_ip_behavior("198.51.100.77", grouped_assets["198.51.100.77"], config=DEFAULT_CONFIG) is None
+
+    recon_file = tmp_path / "recon.log"
+    recon_file.write_text("\n".join(recon_lines) + "\n", encoding="utf-8")
+    db_recon = StateDB(tmp_path / "recon.db")
+    db_recon.insert_events(parse_web_log(recon_file))
+    grouped_recon = db_recon.get_events_by_ip()
+    res = analyze_ip_behavior("203.0.113.99", grouped_recon["203.0.113.99"], config=DEFAULT_CONFIG)
+    assert res is not None
+    # 40 (slow_recon) + 15 (probing) + 15 (ua_rotation) = 70
+    assert res["score"] == 70
+    assert any("user-agent" in r.lower() for r in res["reasons"])

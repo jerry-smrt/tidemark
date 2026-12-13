@@ -21,6 +21,7 @@ class StateDB:
                 method TEXT NOT NULL DEFAULT '',
                 path TEXT NOT NULL DEFAULT '',
                 status_code INTEGER,
+                user_agent TEXT NOT NULL DEFAULT '',
                 action TEXT NOT NULL,
                 source_file TEXT,
                 UNIQUE(epoch, src_ip, username, method, path, action)
@@ -39,6 +40,7 @@ class StateDB:
             "method": "TEXT NOT NULL DEFAULT ''",
             "path": "TEXT NOT NULL DEFAULT ''",
             "status_code": "INTEGER",
+            "user_agent": "TEXT NOT NULL DEFAULT ''",
         }
         for col, col_type in migrations.items():
             if col not in existing:
@@ -53,9 +55,9 @@ class StateDB:
                     """
                     INSERT INTO events (
                         timestamp, epoch, src_ip, username,
-                        method, path, status_code, action, source_file
+                        method, path, status_code, user_agent, action, source_file
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ev["timestamp"],
@@ -65,6 +67,7 @@ class StateDB:
                         ev.get("method") or "",
                         ev.get("path") or "",
                         ev.get("status_code"),
+                        ev.get("user_agent") or "",
                         ev["action"],
                         ev["source_file"],
                     ),
