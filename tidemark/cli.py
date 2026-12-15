@@ -165,8 +165,16 @@ def main():
                 for f in findings:
                     lines.append(f"[{f['severity']}] IP: {f['src_ip']} — Score: {f['score']}/100")
                     lines.append(f"  Fenêtre : {f['first_seen']} -> {f['last_seen']} ({f['span_hours']}h)")
-                    for r in f["reasons"]:
-                        lines.append(f"  • {r}")
+                    breakdown = f.get("score_breakdown") or []
+                    if breakdown:
+                        lines.append("  Détail du score :")
+                        for item in breakdown:
+                            pts = item.get("points", 0)
+                            sign = "+" if pts >= 0 else ""
+                            lines.append(f"    • [{sign}{pts} pts] {item.get('label', item.get('rule', ''))}")
+                    else:
+                        for r in f["reasons"]:
+                            lines.append(f"  • {r}")
                     lines.append("")
             rendered = "\n".join(lines) + "\n"
 

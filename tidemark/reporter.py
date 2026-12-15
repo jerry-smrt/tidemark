@@ -46,8 +46,16 @@ def render_markdown_report(
     for item in findings:
         lines.append(f"### `{item['src_ip']}` — {item['severity']} ({item['score']}/100)")
         lines.append("")
-        for reason in item["reasons"]:
-            lines.append(f"- {reason}")
+        breakdown = item.get("score_breakdown") or []
+        if breakdown:
+            for entry in breakdown:
+                pts = entry.get("points", 0)
+                sign = "+" if pts >= 0 else ""
+                label = entry.get("label", entry.get("rule", ""))
+                lines.append(f"- **`{sign}{pts} pts`** — {label}")
+        else:
+            for reason in item.get("reasons") or []:
+                lines.append(f"- {reason}")
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"

@@ -353,3 +353,21 @@ def test_cli_analyze_filters(tmp_path: Path, capsys):
     parsed = json.loads(out_match)
     assert len(parsed) == 1
     assert parsed[0]["src_ip"] == "203.0.113.88"
+
+
+def test_rules_loader_invalid_config_raises(tmp_path: Path):
+    import pytest
+    from tidemark.rules_loader import load_rules
+
+    bad_mode = tmp_path / "bad_mode.yaml"
+    bad_mode.write_text("allowlist:\n  ip_mode: ignore_all\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_rules(bad_mode)
+
+    bad_thresholds = tmp_path / "bad_thresholds.yaml"
+    bad_thresholds.write_text(
+        "severity_thresholds:\n  high: 90\n  critical: 60\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        load_rules(bad_thresholds)
